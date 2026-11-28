@@ -175,11 +175,11 @@ for (const status of ["active", "pending_unknown_word"]) {
   })
 }
 
-test("a sign-in with no plan at all, or only an expired one, still says so", async () => {
+test("a valid ZCode session can sign in without an active Start Plan", async () => {
   for (const plans of [[], [{ ...next("expired") }], [{ ...live, ends_at: now - 60 }]]) {
     bigmodel(plans)
     const r = await signIn()
-    expect(r.type).toBe("failed")
-    expect(r.error).toContain("ZCode's Start Plan has ended or was never started")
+    expect(r.type).toBe("success")
+    expect(JSON.parse(r.refresh)).toMatchObject({ plan: "ZCode account" })
   }
 })

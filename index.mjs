@@ -1533,6 +1533,15 @@ async function signedIn(site, token, jwt, device, onTeam = false) {
     } catch (e) {
       berr = e
     }
+    if (!jwtExpired(jwt)) {
+      const offered = await toClaim({ jwt, device }).catch(() => null)
+      const promo = first(...(offered?.plans ?? []).map((p) => p.name))
+      return {
+        ...(err || !s?.key ? { base: SITES[site].base } : s),
+        jwt,
+        plan: promo ? `${promo} (available to claim)` : "ZCode account",
+      }
+    }
   }
   if (team && berr) throw new Error(`${team}; ZCode's Start Plan: ${berr.message}`)
   if (team) throw new Error(team)
