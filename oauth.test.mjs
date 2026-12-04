@@ -48,24 +48,3 @@ test("a ready poll with only the session JWT fails plainly, and nothing is excha
   expect(r.error).toContain("the poll answered ready without an OAuth access token")
   expect(calls.some((c) => c.url.pathname === "/api/auth/z/login")).toBe(false)
 })
-
-test("an account with a claimable Weekend Build promo can sign in without a paid or started plan", async () => {
-  const session = jwt(now + 86400)
-  const calls = serve(({ url }) => {
-    const p = url.pathname
-    if (p === "/api/v1/oauth/cli/init") return ok({ flow_id: "promo", authorize_url: "https://chat.z.ai/login", poll_interval_sec: 0, expires_at: 0 })
-    if (p === "/api/v1/oauth/cli/poll/promo") return ok({ status: "ready", zai: { access_token: "zai-token" }, token: session, user: { email: "promo@example.com" } })
-    if (p === "/api/auth/z/login") return ok({ access_token: "biz-token" })
-    if (p === "/api/biz/customer/getCustomerInfo") return ok({ organizations: [] })
-    if (p === "/api/v1/zcode-plan/billing/balance") return ok({ plans: [], balances: [] })
-    if (p === "/api/v1/marketing/touch") return ok({ deliveries: [{ campaign_id: "weekend", resource_position: "banner", banner: { buttons: [{ action: { type: "claim_zcode_plan", args: { plan_id: "weekend-plan" } } }], background: { args: { zcode_plan: { plan_id: "weekend-plan", name: "ZCODE WEEKEND BUILD" } } } } }] })
-  })
-  const hooks = await ZCodeAuthPlugin({ client: { auth: { set: async () => {} } } })
-  const m = hooks.auth.methods.find((x) => x.label === "ZCode: Z.ai GLM Coding Plan")
-  const r = await (await m.authorize()).callback()
-  expect(r.type).toBe("success")
-  expect(r.access).toBe(session)
-  expect(JSON.parse(r.refresh)).toMatchObject({ jwt: session, plan: "ZCODE WEEKEND BUILD (available to claim)" })
-  expect(JSON.parse(r.refresh).key).toBeUndefined()
-  expect(calls.some((c) => c.url.pathname === "/api/v1/marketing/touch")).toBe(true)
-})

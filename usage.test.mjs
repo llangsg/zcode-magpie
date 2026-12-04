@@ -311,7 +311,7 @@ test("a team seat: the team plan's windows, name, end and resets, its key found 
       { name: "ZCode gift plans (-Trial models) need ZCode's sign-in", used: 0, aside: true, display: "this sign-in has no ZCode session: sign in again" },
     ],
   })
-  expect(made).toEqual({ name: "zcode-team-api-key", keyType: 2 })
+  expect(made).toEqual({ name: "zcode-team-api-key", keyType: 2, usageScene: 1 })
   expect(sets.length).toBe(1)
   expect(sets[0].path).toEqual({ id: "zcode" })
   expect(sets[0].body.access).toBe("tk.ts")
@@ -378,7 +378,7 @@ const TOUCH_TRUST = {
     },
   }],
 }
-const TRUST_BUILD = { name: "ZCode promotional plans to claim", used: 0, aside: true, display: "1 · ZCode Trust Build" }
+const TRUST_BUILD = { name: "Gift plans to claim in the ZCode app", used: 0, aside: true, display: "1 · ZCode Trust Build" }
 
 // the Start Plan's own card, with the feed answering what the app reads
 async function startCard(now, token, touch) {
@@ -423,10 +423,10 @@ test("a banner plan from the app's marketing feed is named on the card", async (
   const calls = serve(({ url }) => {
     if (url.pathname === "/api/v1/zcode-plan/billing/balance") return ok(startBalance(now, "active"))
     if (url.pathname === "/api/v1/marketing/touch")
-      return ok({ deliveries: [{ campaign_id: "test-campaign", resource_position: "banner", banner: { background: { args: { zcode_plan: { plan_id: "zcode-v3-start-plan-1030-wk", name: "ZCODE WEEKEND BUILD" } } }, buttons: [{ action: { type: "claim_zcode_plan", args: { plan_id: "zcode-v3-start-plan-1030-wk" } } }] } }] })
+      return ok({ deliveries: [{ banner: { background: { args: { zcode_plan: { name: "ZCODE WEEKEND BUILD" } } }, buttons: [{ action: { type: "claim_zcode_plan", args: { plan_id: "zcode-v3-start-plan-1030-wk" } } }] } }] })
   })
   const u = await usage(oauth({ site: "zai", jwt: token, device: "11111111-2222-4333-8444-555555555555" }))
-  expect(u.windows.at(-1)).toEqual({ name: "ZCode promotional plans to claim", used: 0, aside: true, display: "1 · ZCODE WEEKEND BUILD" })
+  expect(u.windows.at(-1)).toEqual({ name: "Gift plans to claim in the ZCode app", used: 0, aside: true, display: "1 · ZCODE WEEKEND BUILD" })
   expect(calls.some((c) => c.url.pathname.endsWith("/claim"))).toBe(false)
 })
 
@@ -475,7 +475,7 @@ test("several claimable plans are counted", async () => {
   const second = { ...first, campaign_id: "2101141259813175297", banner: { ...first.banner, background: { type: "zcode_plan", args: { zcode_plan: { plan_id: "zcode-v3-start-plan-trust-1007", name: "ZCode Trust Build", grant_units: 100000000, period: "one_time" } } }, buttons: [{ text: { format: "", content: "领取" }, action: { type: "claim_zcode_plan", args: { plan_id: "zcode-v3-start-plan-trust-1007" } } }, { text: { format: "", content: "关闭" }, action: { type: "close" } }] } }
   const two = { server_time: TOUCH_TRUST.server_time, deliveries: [first, second] }
   const { u } = await startCard(now, jwt(now + 86400), () => ok(two))
-  expect(u.windows.at(-1)).toEqual({ name: "ZCode promotional plans to claim", used: 0, aside: true, display: "2 · ZCode Trust Build" })
+  expect(u.windows.at(-1)).toEqual({ name: "Gift plans to claim in the ZCode app", used: 0, aside: true, display: "2 · ZCode Trust Build" })
 })
 
 // a coding account with gift plans: the line goes last, after both allowances
@@ -491,7 +491,7 @@ test("a coding account's line goes after its coding and gift windows", async () 
   const auth = oauth({ site: "zai", key: "k", jwt: token, device: "d" })
   const u = await usage(auth)
   expect(u.plan).toBe("GLM Coding Pro")
-  expect(u.windows.map((w) => w.name)).toEqual(["5 hours", "GLM-5.1-Trial · Start Plan", "ZCode promotional plans to claim"])
+  expect(u.windows.map((w) => w.name)).toEqual(["5 hours", "GLM-5.1-Trial · Start Plan", "Gift plans to claim in the ZCode app"])
   expect(u.windows.at(-1)).toEqual(TRUST_BUILD)
   expect(calls.filter((c) => c.url.pathname.endsWith("/marketing/touch"))).toHaveLength(1)
 })
@@ -508,7 +508,7 @@ test("the real banner feed names its plan once on the card", async () => {
     if (url.pathname === "/api/v1/marketing/touch") return new Response(real)
   })
   const u = await usage(oauth({ site: "zai", jwt: token, device: "11111111-2222-4333-8444-555555555555" }))
-  expect(u.windows.at(-1)).toEqual({ name: "ZCode promotional plans to claim", used: 0, aside: true, display: "1 · ZCODE WEEKEND BUILD" })
+  expect(u.windows.at(-1)).toEqual({ name: "Gift plans to claim in the ZCode app", used: 0, aside: true, display: "1 · ZCODE WEEKEND BUILD" })
   expect(calls.some((c) => c.url.pathname.endsWith("/claim"))).toBe(false)
 })
 

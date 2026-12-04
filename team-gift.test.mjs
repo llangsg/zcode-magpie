@@ -31,7 +31,7 @@ beforeEach(() => {
       case "/api/monitor/usage/quota/limit": return ok({ limits: [{ type: "CREDIT_LIMIT", unit: 6, number: 1, percentage: 90 }] })
       case "/api/biz/team/subscribe/product/querySubscribeDetail": return ok({ hasSubscription: true, status: "EFFECTIVE", memberGrantStatus: "VALID", productName: "Team Max" })
       case "/api/biz/customer-package-reset/list": return ok({})
-      case "/api/v1/marketing/touch": return ok({ deliveries: [{ campaign_id: "test-campaign", resource_position: "banner", banner: { background: { args: { zcode_plan: { plan_id: "trust", name: "Trust Build" } } }, buttons: [{ action: { type: "claim_zcode_plan", args: { plan_id: "trust" } } }] } }] })
+      case "/api/v1/marketing/touch": return ok({ deliveries: [{ banner: { background: { args: { zcode_plan: { name: "Trust Build" } } }, buttons: [{ action: { type: "claim_zcode_plan", args: { plan_id: "trust" } } }] } }] })
       case "/api/anthropic/v1/messages":
       case "/api/v1/zcode-plan/anthropic/v1/messages": return ok({ type: "message", content: [] })
       default: return new Response("", { status: 404 })
@@ -60,7 +60,7 @@ test("the team card includes gift buckets and hints, with separate model limits"
   expect(card.plan).toBe("Team Max")
   expect(card.windows[0]).toMatchObject({ used: 90, notModels: ["glm-5.3-trial"] })
   expect(card.windows.find((w) => w.models?.includes("GLM-5.3-Trial"))).toMatchObject({ used: 25 })
-  expect(card.windows.find((w) => w.name === "ZCode promotional plans to claim")).toBeDefined()
+  expect(card.windows.find((w) => w.name === "Gift plans to claim in the ZCode app")).toBeDefined()
 })
 
 test("a gift failure preserves the team card and retries within a minute", async () => {

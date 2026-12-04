@@ -10,12 +10,12 @@
 import { test, expect, afterAll, beforeAll, beforeEach } from "bun:test"
 import { homedir, tmpdir } from "node:os"
 import { readFileSync, realpathSync } from "node:fs"
+import { setCaptchaSolverForTests } from "./captcha.mjs"
 
-let ZCodeAuthPlugin, _internal, resetRateWait, resetClientConfigs, setCaptchaSolverForTests
+let ZCodeAuthPlugin, _internal, resetRateWait, resetClientConfigs, resetDayAnswers
 beforeAll(async () => {
   if (![tmpdir(), realpathSync(tmpdir())].some((t) => homedir().startsWith(t))) throw new Error("run with HOME=$(mktemp -d) bun test")
-  ;({ ZCodeAuthPlugin, _internal, resetRateWait, resetClientConfigs } = await import("./index.mjs"))
-  ;({ setCaptchaSolverForTests } = await import("./captcha.mjs"))
+  ;({ ZCodeAuthPlugin, _internal, resetRateWait, resetClientConfigs, resetDayAnswers } = await import("./index.mjs"))
 })
 const offline = async () => { throw new Error("no network in tests") }
 const real = globalThis.fetch
@@ -24,7 +24,8 @@ beforeEach(() => {
   globalThis.fetch = offline
   _internal.routes.clear()
   resetRateWait() // each test starts with no hold of its own (they share an account key)
-  resetClientConfigs()
+  resetClientConfigs() // and reads client/configs from its own fake
+  resetDayAnswers() // and has answered no plan today
   setCaptchaSolverForTests(async () => "test-captcha-proof")
 })
 
@@ -43,7 +44,7 @@ function serve(route) {
     const u = new URL(String(url))
     const c = { url: u, method: init.method ?? "GET", headers: init.headers ?? {}, body: init.body }
     calls.push(c)
-    return (await route(c)) ?? (u.pathname === CONFIGS ? Response.json(NO_CAPTCHA) : u.pathname === ACTION ? json({ code: 0, data: {} }) : new Response("", { status: 404 }))
+    return (await route(c)) ?? (u.pathname === CONFIGS ? Response.json(NO_CAPTCHA) : new Response("", { status: 404 }))
   }
   return calls
 }
@@ -82,7 +83,7 @@ const PREVIEW_ONE = {
 // #503's reply to claiming a plan claimed before, as it came
 const CLAIMED_BEFORE = '{"code":1003,"msg":"target already exists","data":{"server_time":1793318302,"message":"You have already claimed this plan."},"logid":"202610292358223079156af0f90065850e"}'
 // a code 0 claim: only the code is read
-const CLAIMED_NOW = '{"code":0,"msg":"","data":{"plan":{"plan_id":"test-plan","name":"ZCODE PROMO"}}}'
+const CLAIMED_NOW = '{"code":0,"msg":""}'
 // the 10-06 answer to a claim without the app's captcha (#30)
 const CAPTCHA = '{"code":3007,"msg":"captcha verify failed"}'
 // 11-04: the answer to a claim for a plan the account is not offered yet.
@@ -96,7 +97,6 @@ const RATE_LIMITED = '{"code":3002,"msg":"请求过于频繁"}'
 
 const PREVIEW = "/api/v1/zcode-plan/billing/preview"
 const CLAIM = "/api/v1/zcode-plan/billing/claim"
-const ACTION = "/api/v1/marketing/touch/action"
 const TOUCH = "/api/v1/marketing/touch"
 // the marketing feed of an account with no banner up
 const TOUCH_NONE = '{"code":0,"msg":"","data":{"deliveries":[]}}'
@@ -112,14 +112,12 @@ function claimWith(claim, touch = TOUCH_NONE) {
 }
 const claims = (calls) => calls.filter((c) => c.url.pathname === CLAIM)
 
-// only the answer of nothing to claim is asked again: until wakes
-// magpie's loop half an hour out, so a plan dropped into the feed later
-// in the day is still claimed. claimed, done and captcha settle for the
-// day (a claimed plan leaves the feed; a captcha plan re-asked makes
-// ZCode demand its captcha again; a done plan re-asked posts a claim
-// answered 1003), and a failed needs none — magpie asks a failed again
-// of its own.
-test("an inactive says until half an hour out; claimed, done, captcha and failed say none", async () => {
+// until wakes magpie's loop half an hour out, so a plan dropped into the
+// feed later in the day is still claimed: after nothing to claim, and
+// after a claim too (@aaron0x10 on X, 11-22: plans at 19:00 and 19:30
+// Beijing). A captcha waits on the user, and a failed needs none —
+// magpie asks a failed again of its own.
+test("inactive, claimed, done and ineligible say until half an hour out; captcha and failed say none", async () => {
   const soon = (r) => {
     const t = Date.parse(r.until)
     expect(t).toBeGreaterThan(Date.now() + 25 * 60_000)
@@ -129,11 +127,14 @@ test("an inactive says until half an hour out; claimed, done, captcha and failed
   claimWith(() => json(CLAIMED_NOW))
   soon(await checkin())
   claimWith(() => json(CLAIMED_NOW), touchOf(WEEKEND))
-  none(await checkin())
+  soon(await checkin())
+  resetDayAnswers()
   claimWith(() => json(CLAIMED_BEFORE), touchOf(WEEKEND))
-  none(await checkin())
+  soon(await checkin())
+  resetDayAnswers()
   claimWith(() => json(CAPTCHA, 400), touchOf(WEEKEND))
   none(await checkin())
+  resetDayAnswers()
   // a plan not offered now can be offered later in the day: read again
   claimWith(() => json(NOT_ELIGIBLE), touchOf(WEEKEND))
   soon(await checkin())
@@ -181,7 +182,7 @@ test("one plan to claim, claimed with code 0", async () => {
   _internal.routes.set("\0" + TOKEN, { stale: true })
   const calls = claimWith(() => json(CLAIMED_NOW), touchOf([TRUST, "ZCode Trust Build"]))
   const r = await checkin()
-  expect(r).toEqual({ outcome: "claimed", message: "claimed ZCode Trust Build" })
+  expect(r).toEqual({ outcome: "claimed", message: "claimed ZCode Trust Build", until: expect.any(String) })
   const [c] = claims(calls)
   expect(claims(calls).length).toBe(1)
   expect(c.url.origin).toBe("https://zcode.z.ai")
@@ -197,7 +198,7 @@ test("one plan to claim, claimed with code 0", async () => {
 
 test("a plan claimed before (HTTP 200, code 1003) is done, not a failure", async () => {
   claimWith(() => json(CLAIMED_BEFORE), touchOf([TRUST, "ZCode Trust Build"]))
-  expect(await checkin()).toEqual({ outcome: "done", message: "already claimed: ZCode Trust Build" })
+  expect(await checkin()).toEqual({ outcome: "done", message: "already claimed: ZCode Trust Build", until: expect.any(String) })
 })
 
 test("a claim ZCode wants the app's captcha for is captcha: claimed in the ZCode app", async () => {
@@ -333,9 +334,10 @@ test("one claimed and one failed is failed, naming the claimed one, so it is ask
   const r = await checkin()
   expect(r.outcome).toBe("failed")
   expect(r.message).toBe("claimed ZCode Trust Build; ZCODE GLOBAL BUILD: HTTP 503, unreadable reply (empty)")
-  // asked again: the one claimed answers 1003 now
-  claimWith((id) => (id === GLOBAL ? json(CLAIMED_NOW) : json(CLAIMED_BEFORE)), touchOf([TRUST, "ZCode Trust Build"], [GLOBAL, "ZCODE GLOBAL BUILD"]))
-  expect(await checkin()).toEqual({ outcome: "claimed", message: "claimed ZCODE GLOBAL BUILD" })
+  // asked again: the failed one is posted again, the claimed one is not
+  const calls = claimWith((id) => (id === GLOBAL ? json(CLAIMED_NOW) : json(CLAIMED_BEFORE)), touchOf([TRUST, "ZCode Trust Build"], [GLOBAL, "ZCODE GLOBAL BUILD"]))
+  expect(await checkin()).toEqual({ outcome: "claimed", message: "claimed ZCODE GLOBAL BUILD", until: expect.any(String) })
+  expect(claims(calls).map((c) => JSON.parse(c.body).plan_id)).toEqual([GLOBAL])
 })
 
 test("an account with no ZCode session asks nothing", async () => {
@@ -366,7 +368,6 @@ const touchOf = (...plans) => ({
       const [id, name = "ZCODE WEEKEND BUILD"] = Array.isArray(p) ? p : [p]
       return {
         campaign_id: "2101141259813175296",
-        resource_position: "banner",
         banner: {
           background: { type: "zcode_plan", args: { zcode_plan: { plan_id: id, name, grant_units: 500000000, period: "one_time" } } },
           buttons: [
@@ -382,7 +383,7 @@ const CLAIMED_WEEKEND = '{"code":0,"msg":"","data":{"server_time":1793369500,"pl
 
 test("a banner plan is claimed from the app's marketing feed", async () => {
   const calls = claimWith((id) => (id === WEEKEND ? json(CLAIMED_WEEKEND) : json("", 404)), touchOf(WEEKEND))
-  expect(await checkin()).toEqual({ outcome: "claimed", message: "claimed ZCODE WEEKEND BUILD" })
+  expect(await checkin()).toEqual({ outcome: "claimed", message: "claimed ZCODE WEEKEND BUILD", until: expect.any(String) })
   expect(claims(calls).map((c) => JSON.parse(c.body))).toEqual([{ plan_id: WEEKEND }])
   // the feed went out as the app asks it
   const t = calls.find((c) => c.url.pathname === TOUCH)
@@ -392,14 +393,20 @@ test("a banner plan is claimed from the app's marketing feed", async () => {
   expect(t.headers["X-Device-Mid"]).toBe(DEVICE)
   expect(t.headers["X-ZCode-App-Version"]).toBe("4.0.0")
   expect(t.headers["X-Client-Language"]).toBeTruthy()
-  expect(calls.find(c => c.url.pathname === ACTION)).toBeTruthy()
-  // asked again, the plan answers 1003: done
-  claimWith(() => json(CLAIMED_BEFORE), touchOf(WEEKEND))
-  expect(await checkin()).toEqual({ outcome: "done", message: "already claimed: ZCODE WEEKEND BUILD" })
+  // asked again the same day while it is still listed, it is not posted
+  // again: done, the day's claim
+  const again = claimWith(() => json(CLAIMED_BEFORE), touchOf(WEEKEND))
+  expect(await checkin()).toEqual({ outcome: "done", message: "already claimed: ZCODE WEEKEND BUILD", until: expect.any(String) })
+  expect(claims(again)).toEqual([])
+  // a new day (another process, here) posts it again: 1003, done
+  resetDayAnswers()
+  const next = claimWith(() => json(CLAIMED_BEFORE), touchOf(WEEKEND))
+  expect(await checkin()).toEqual({ outcome: "done", message: "already claimed: ZCODE WEEKEND BUILD", until: expect.any(String) })
+  expect(claims(next)).toHaveLength(1)
 })
 
 test("a feed with no claim button, or nothing in it, is nothing to claim", async () => {
-  const closeOnly = { code: 0, msg: "", data: { deliveries: [{ campaign_id: "1", resource_position: "banner", banner: { buttons: [{ action: { type: "close", args: {} } }] } }] } }
+  const closeOnly = { code: 0, msg: "", data: { deliveries: [{ campaign_id: "1", banner: { buttons: [{ action: { type: "close", args: {} } }] } }] } }
   for (const feed of [TOUCH_NONE, '{"code":0,"msg":""}', closeOnly]) {
     const calls = claimWith(() => json(CLAIMED_NOW), feed)
     expect(await checkin()).toEqual({ outcome: "inactive", message: "no ZCode gift plan to claim", until: expect.any(String) })
@@ -433,22 +440,9 @@ test("a feed that doesn't read is failed (unknown), never nothing to claim", asy
 // own buttons (navigate, copy_text) and hero repeat the zcode_plan.
 const TOUCH_REAL = readFileSync(new URL("./testdata/touch-1030-wk.json", import.meta.url), "utf8")
 
-test("a sign-in without a saved device uses one persistent UUID for feed and claim", async () => {
-  const calls = serve(({ url, method }) => {
-    if (url.pathname === TOUCH && method === "GET") return json(TOUCH_REAL)
-    if (url.pathname === CLAIM && method === "POST") return json(CLAIMED_WEEKEND)
-  })
-  await checkin(oauth({ site: "zai", jwt: TOKEN }))
-  const feed = calls.find((c) => c.url.pathname === TOUCH)
-  const claim = calls.find((c) => c.url.pathname === CLAIM)
-  expect(feed.headers["X-Device-Mid"]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i)
-  expect(claim.headers["X-Device-Mid"]).toBe(feed.headers["X-Device-Mid"])
-  expect(claim.headers["X-ZCode-App-Version"]).toBe("4.0.0")
-})
-
 test("the real banner feed: its one claim button is claimed, by the plan's name", async () => {
   const calls = claimWith((id) => (id === WEEKEND ? json(CLAIMED_WEEKEND) : json("", 404)), TOUCH_REAL)
-  expect(await checkin()).toEqual({ outcome: "claimed", message: "claimed ZCODE WEEKEND BUILD" })
+  expect(await checkin()).toEqual({ outcome: "claimed", message: "claimed ZCODE WEEKEND BUILD", until: expect.any(String) })
   // one claim, of the claim button's plan_id, with the body the app sends;
   // the close button and the success popup's buttons claim nothing
   expect(claims(calls).map((c) => c.body)).toEqual(['{"plan_id":"zcode-v3-start-plan-1030-wk"}'])
@@ -457,7 +451,7 @@ test("the real banner feed: its one claim button is claimed, by the plan's name"
   expect(c.headers["X-Device-Mid"]).toBe(DEVICE)
   // nothing is sent back to the feed (marketing/touch/action is the
   // banner's confirm/close, not a claim)
-  expect(calls.filter((x) => x.method !== "GET").map((x) => x.url.pathname)).toEqual([CLAIM, ACTION])
+  expect(calls.filter((x) => x.method !== "GET").map((x) => x.url.pathname)).toEqual([CLAIM])
 })
 
 test("the real delivery without its claim button is nothing to claim", async () => {
@@ -477,8 +471,9 @@ test("after the claim the feed has no delivery: nothing to claim, not a failure"
   // kongbai01203's second finding (10-30): once claimed, the campaign leaves
   // the account's deliveries while its window is still open (to 11-02
   // 09:00). The count (0) is theirs; these bytes are the real reply's
-  // top level with its deliveries emptied. magpie keeps the day's claim
-  // (checkin.go, claimedOn) over this later inactive.
+  // top level with its deliveries emptied. Asked by a process that saw
+  // no claim today (a restart), that is nothing to claim; after its own
+  // claim, the recheck test below answers done.
   const after = JSON.parse(TOUCH_REAL)
   after.data.deliveries = []
   const calls = claimWith(() => json(CLAIMED_WEEKEND), after)
@@ -503,13 +498,8 @@ test("the feed is asked in zh-CN or en-US only, as the app asks it", async () =>
   }
 })
 
-test("a claim with CAPTCHA enabled is solved and sent with TriDefender verification headers", async () => {
-  let solves = 0
-  setCaptchaSolverForTests(async ({ scene, prefix, region }) => {
-    solves++
-    expect([scene, prefix, region]).toEqual(["11xygtvd", "no8xfe", "cn"])
-    return "proof-" + solves
-  })
+// ZCode's guarded claims use the Aliyun proof from the bundled solver.
+test("a claim ZCode guards with its captcha obtains a fresh proof and sends it", async () => {
   const calls = serve(({ url, method }) => {
     if (url.pathname === CONFIGS) return json(CAPTCHA_ON)
     if (url.pathname === TOUCH && method === "GET") return json(TOUCH_REAL)
@@ -517,74 +507,9 @@ test("a claim with CAPTCHA enabled is solved and sent with TriDefender verificat
   })
   const r = await checkin()
   expect(r.outcome).toBe("claimed")
-  expect(solves).toBe(1)
-  const claim = claims(calls)[0]
-  expect(claim.headers["X-Aliyun-Captcha-Verify-Param"]).toBe("proof-1")
-  expect(claim.headers["X-Aliyun-Captcha-Verify-Region"]).toBe("cn")
-  expect(claim.headers["X-ZCode-App-Version"]).toBe("4.0.0")
-  expect(claim.headers["X-Platform"]).toBeTruthy()
-  const action = calls.find(c => c.url.pathname === ACTION)
-  expect(JSON.parse(action.body)).toEqual({ campaign_id: "2101141259813175296", action_type: "confirm" })
-})
-
-test("each detected campaign plan gets a fresh CAPTCHA proof", async () => {
-  let solves = 0
-  setCaptchaSolverForTests(async () => "proof-" + ++solves)
-  const calls = serve(({ url, method, body }) => {
-    if (url.pathname === CONFIGS) return json(CAPTCHA_ON)
-    if (url.pathname === TOUCH && method === "GET") return json(touchOf([WEEKEND, "WEEKEND"], [GLOBAL, "GLOBAL"]))
-    if (url.pathname === CLAIM && method === "POST") return json(CLAIMED_WEEKEND)
-  })
-  expect((await checkin()).outcome).toBe("claimed")
-  expect(solves).toBe(2)
-  expect(claims(calls).map(c => c.headers["X-Aliyun-Captcha-Verify-Param"])).toEqual(["proof-1", "proof-2"])
-})
-
-test("popup deliveries and every claim action are discovered dynamically", async () => {
-  const calls = serve(({ url, method }) => {
-    if (url.pathname === CONFIGS) return json(NO_CAPTCHA)
-    if (url.pathname === TOUCH && method === "GET") return json({ code: 0, data: { deliveries: [{
-      campaign_id: "popup-campaign-42",
-      resource_position: "popup",
-      popup: { actions: [
-        { action: { type: "claim_zcode_plan", args: { plan_id: "ZCODE_POPUP_ONE" } } },
-        { action: { type: "claim_zcode_plan", args: { plan_id: "ZCODE_POPUP_TWO" } } },
-      ] },
-    }] } })
-    if (url.pathname === CLAIM && method === "POST") return json(CLAIMED_WEEKEND)
-  })
-  expect((await checkin()).outcome).toBe("claimed")
-  expect(claims(calls).map(c => JSON.parse(c.body).plan_id)).toEqual(["ZCODE_POPUP_ONE", "ZCODE_POPUP_TWO"])
-  const actions = calls.filter(c => c.url.pathname === ACTION)
-  expect(actions).toHaveLength(1)
-  expect(JSON.parse(actions[0].body)).toEqual({ campaign_id: "popup-campaign-42", action_type: "confirm" })
-})
-
-test("a CAPTCHA solver failure never sends an unverified claim", async () => {
-  setCaptchaSolverForTests(async () => { throw new Error("solver unavailable") })
-  const calls = serve(({ url, method }) => {
-    if (url.pathname === CONFIGS) return json(CAPTCHA_ON)
-    if (url.pathname === TOUCH && method === "GET") return json(TOUCH_REAL)
-    if (url.pathname === CLAIM && method === "POST") return json(CLAIMED_WEEKEND)
-  })
-  const r = await checkin()
-  expect(r.outcome).toBe("failed")
-  expect(r.message).toContain("CAPTCHA acquisition failed: solver unavailable")
-  expect(claims(calls)).toEqual([])
-})
-
-test("a successful claim is not repeated when campaign confirmation fails", async () => {
-  const calls = serve(({ url, method }) => {
-    if (url.pathname === CONFIGS) return json(NO_CAPTCHA)
-    if (url.pathname === TOUCH && method === "GET") return json(touchOf(WEEKEND))
-    if (url.pathname === CLAIM && method === "POST") return json(CLAIMED_WEEKEND)
-    if (url.pathname === ACTION && method === "POST") return json("report failed", 503)
-  })
-  const result = await checkin()
-  expect(result.outcome).toBe("claimed")
-  expect(result.message).toContain("claim succeeded, campaign confirmation failed")
   expect(claims(calls)).toHaveLength(1)
-  expect(calls.filter(c => c.url.pathname === ACTION)).toHaveLength(1)
+  expect(claims(calls)[0].headers["X-Aliyun-Captcha-Verify-Param"]).toBe("test-captcha-proof")
+  expect(claims(calls)[0].headers["X-Aliyun-Captcha-Verify-Region"]).toBe("cn")
 })
 
 test("captcha switched off in the configs: the claim is posted as before", async () => {
@@ -624,4 +549,102 @@ test("nothing in the feed: client/configs is not asked", async () => {
   })
   expect((await checkin()).outcome).toBe("inactive")
   expect(calls.filter((c) => c.url.pathname === CONFIGS)).toEqual([])
+})
+
+// @aaron0x10 on X, 11-22: ZCode hands out a gift plan at 19:00 Beijing and
+// another at 19:30. The plugin used to settle the day on the first claim,
+// so the second was seen the next day. Now magpie's half-hourly recheck
+// reads the feed after a claim too: a plan new to the account is claimed,
+// one answered today is never posted again, and with nothing new the card
+// stays "Checked in today" (done), not "No check-in event now" (inactive).
+const AT_1930 = "zcode-v3-start-plan-1122-1930"
+test("after the 19:00 claim, the 19:30 plan is claimed on the recheck, and the 19:00 one is not posted again", async () => {
+  const posted = []
+  const answer = (id) => (posted.push(id), json(CLAIMED_NOW))
+  // 19:00: the weekend plan, claimed
+  let calls = claimWith(answer, TOUCH_REAL)
+  const at1900 = await checkin()
+  expect(at1900).toEqual({ outcome: "claimed", message: "claimed ZCODE WEEKEND BUILD", until: expect.any(String) })
+  expect(Date.parse(at1900.until)).toBeGreaterThan(Date.now() + 25 * 60_000)
+  expect(Date.parse(at1900.until)).toBeLessThan(Date.now() + 35 * 60_000)
+  // 19:30: the claimed plan is still listed (or not — either way it is not
+  // posted again), and a new one is in the feed beside it
+  calls = claimWith(answer, touchOf(WEEKEND, [AT_1930, "ZCODE NIGHT BUILD"]))
+  expect(await checkin()).toEqual({ outcome: "claimed", message: "claimed ZCODE NIGHT BUILD", until: expect.any(String) })
+  expect(claims(calls).map((c) => JSON.parse(c.body).plan_id)).toEqual([AT_1930])
+  expect(posted).toEqual([WEEKEND, AT_1930])
+})
+
+test("a recheck after the day's claim that finds nothing new stays checked in, posting nothing", async () => {
+  claimWith(() => json(CLAIMED_NOW), TOUCH_REAL)
+  expect((await checkin()).outcome).toBe("claimed")
+  // the claimed plan has left the feed (kongbai01203, 10-30), or is still
+  // listed: done either way, never inactive, and no claim posted
+  const gone = JSON.parse(TOUCH_REAL)
+  gone.data.deliveries = []
+  for (const feed of [gone, TOUCH_REAL]) {
+    const calls = claimWith(() => json(CLAIMED_BEFORE), feed)
+    const r = await checkin()
+    expect(r).toEqual({ outcome: "done", message: "already claimed: ZCODE WEEKEND BUILD", until: expect.any(String) })
+    expect(claims(calls)).toEqual([])
+    expect(calls.filter((c) => c.url.pathname === TOUCH)).toHaveLength(1)
+  }
+})
+
+test("a plan answered 1003 today is not posted again either, and a new one beside it is claimed", async () => {
+  claimWith(() => json(CLAIMED_BEFORE), touchOf(WEEKEND))
+  expect((await checkin()).outcome).toBe("done")
+  const calls = claimWith(() => json(CLAIMED_NOW), touchOf(WEEKEND, [AT_1930, "ZCODE NIGHT BUILD"]))
+  expect(await checkin()).toEqual({ outcome: "claimed", message: "claimed ZCODE NIGHT BUILD", until: expect.any(String) })
+  expect(claims(calls).map((c) => JSON.parse(c.body).plan_id)).toEqual([AT_1930])
+})
+
+test("a plan ZCode answered 3007 today is not posted again: its captcha is not asked for again", async () => {
+  claimWith(() => json(CAPTCHA, 400), touchOf(WEEKEND))
+  expect((await checkin()).outcome).toBe("captcha")
+  // a press asks again: the plan is named for the app, not posted
+  let calls = claimWith(() => json(CAPTCHA, 400), touchOf(WEEKEND))
+  const r = await checkin()
+  expect(r.outcome).toBe("captcha")
+  expect(r.message).toContain("ZCODE WEEKEND BUILD: claim it in the ZCode app (captcha verify failed)")
+  expect(claims(calls)).toEqual([])
+  // a new plan beside it is posted, the captcha one still not
+  calls = claimWith((id) => (id === AT_1930 ? json(CLAIMED_NOW) : json(CAPTCHA, 400)), touchOf(WEEKEND, [AT_1930, "ZCODE NIGHT BUILD"]))
+  expect((await checkin()).outcome).toBe("claimed")
+  expect(claims(calls).map((c) => JSON.parse(c.body).plan_id)).toEqual([AT_1930])
+  // and after that claim, with nothing new, the card is checked in
+  calls = claimWith(() => json(CAPTCHA, 400), touchOf(WEEKEND, [AT_1930, "ZCODE NIGHT BUILD"]))
+  expect(await checkin()).toEqual({ outcome: "done", message: "already claimed: ZCODE NIGHT BUILD", until: expect.any(String) })
+  expect(claims(calls)).toEqual([])
+})
+
+test("after the day's claim, a new plan ZCode isn't offering yet keeps the card checked in and is asked again", async () => {
+  claimWith(() => json(CLAIMED_NOW), touchOf(WEEKEND))
+  expect((await checkin()).outcome).toBe("claimed")
+  let calls = claimWith(() => json(NOT_ELIGIBLE), touchOf(WEEKEND, [AT_1930, "ZCODE NIGHT BUILD"]))
+  expect(await checkin()).toEqual({ outcome: "done", message: "already claimed: ZCODE WEEKEND BUILD; ZCODE NIGHT BUILD: your account is not eligible for this plan yet", until: expect.any(String) })
+  expect(claims(calls).map((c) => JSON.parse(c.body).plan_id)).toEqual([AT_1930])
+  // an ineligible is not kept: asked again on the next recheck, and claimed
+  calls = claimWith(() => json(CLAIMED_NOW), touchOf(WEEKEND, [AT_1930, "ZCODE NIGHT BUILD"]))
+  expect((await checkin()).outcome).toBe("claimed")
+  expect(claims(calls).map((c) => JSON.parse(c.body).plan_id)).toEqual([AT_1930])
+})
+
+test("the day's answers end with the Beijing day: a plan still listed tomorrow is posted again", async () => {
+  const { setSystemTime } = await import("bun:test")
+  try {
+    setSystemTime(new Date("2026-11-22T11:00:00Z")) // 19:00 Beijing
+    claimWith(() => json(CLAIMED_NOW), touchOf(WEEKEND))
+    expect((await checkin()).outcome).toBe("claimed")
+    setSystemTime(new Date("2026-11-22T15:59:00Z")) // 23:59 Beijing
+    let calls = claimWith(() => json(CLAIMED_BEFORE), touchOf(WEEKEND))
+    expect((await checkin()).outcome).toBe("done")
+    expect(claims(calls)).toEqual([])
+    setSystemTime(new Date("2026-11-22T16:01:00Z")) // 00:01 Beijing, the next day
+    calls = claimWith(() => json(CLAIMED_BEFORE), touchOf(WEEKEND))
+    expect((await checkin()).outcome).toBe("done")
+    expect(claims(calls)).toHaveLength(1)
+  } finally {
+    setSystemTime()
+  }
 })

@@ -1,7 +1,7 @@
 {
   "name": "zcode-magpie",
-  "version": "0.1.74",
-  "description": "Standalone Magpie ZCode provider plugin with dynamic promotional claims and CAPTCHA support",
+  "version": "0.1.77",
+  "description": "Standalone Magpie ZCode provider plugin with ZCode 4.0 project-token support and gift-plan check-in",
   "type": "module",
   "main": "./index.mjs",
   "exports": {
